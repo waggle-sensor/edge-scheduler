@@ -137,6 +137,13 @@ func (u *User) GetUserName() string {
 	return ""
 }
 
+func (u *User) Approved() bool {
+	if u.Auth == nil {
+		return false
+	}
+	return u.Auth.IsApproved
+}
+
 func (u *User) CanScheduleOnNode(nodeName string) (bool, error) {
 	// Username must be provided
 	if u.GetUserName() == "" {
@@ -154,6 +161,7 @@ type UserAuth struct {
 	UserName      string `json:"username"`
 	Email         string `json:"email"`
 	Name          string `json:"name"`
+	IsApproved    bool   `json:"is_approved"`
 	IsStaff       bool   `json:"is_staff"`
 	IsSuperUser   bool   `json:"is_superuser"`
 	SshPublicKeys string `json:"ssh_public_keys"`
