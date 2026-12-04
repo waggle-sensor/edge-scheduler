@@ -131,6 +131,9 @@ func (j *Job) UpdateState(newState JobState) {
 }
 
 func (j *Job) AddNodes(nodeNames []string) {
+	if j.Nodes == nil {
+		j.Nodes = make(map[string]interface{})
+	}
 	for _, nodeName := range nodeNames {
 		if _, exist := j.Nodes[nodeName]; !exist {
 			j.Nodes[nodeName] = 1

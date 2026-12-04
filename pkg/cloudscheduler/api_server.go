@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -66,11 +65,11 @@ func (api *APIServer) requireApprovedUser(next handlerWithUser) http.HandlerFunc
 			return
 		}
 		if user == nil {
-			respondUnauthorizedJSON(w)
+			respondErrorJSON(w, http.StatusUnauthorized, fmt.Errorf("no matching user found"))
 			return
 		}
 		if !user.Approved() {
-			respondForbiddenJSON(w)
+			respondErrorJSON(w, http.StatusForbidden, fmt.Errorf("user is not approved - contact an administrator."))
 			return
 		}
 		next(w, r, user)
@@ -129,7 +128,6 @@ func (api *APIServer) ConfigureAPIs(prometheusGatherer *prometheus.Registry) {
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_STATUS_REGEX, "{id}"), http.HandlerFunc(api.handlerJobStatus)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_REMOVE_REGEX, "{id}"), api.requireApprovedUser(api.handlerJobRemove)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_TEMPLATE_REGEX, "{id}"), http.HandlerFunc(api.handlerJobTemplate)).Methods(http.MethodGet)
-	// api_route.Handle("/goals", http.HandlerFunc(api.handlerGoals)).Methods(http.MethodGet, http.MethodPost, http.MethodPut)
 	api_route.Handle(fmt.Sprintf(API_PATH_GOALS_NODE_REGEX, "{nodeName}"), http.HandlerFunc(api.handlerGoalForNode)).Methods(http.MethodGet)
 	if api.enablePushNotification {
 		logger.Info.Printf("Enabling push notification. Nodes can connect to /goals/{nodeName}/stream to get notification from the cloud scheduler.")
@@ -172,38 +170,32 @@ func (api *APIServer) Run() {
 	logger.Info.Fatalln(http.ListenAndServe(APIAddressPort, handlers.LoggingHandler(os.Stdout, cors)))
 }
 
+func readJobAndClose(r io.ReadCloser, job *datatype.Job) error {
+	defer r.Close()
+	return yaml.NewDecoder(r).Decode(job)
+}
+
 func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request, user *User) {
-	var newJob *datatype.Job
+	newJob := &datatype.Job{}
+
 	switch r.Method {
 	case http.MethodGet:
+		// TODO We should move away from creating jobs with a GET request.
 		queries := r.URL.Query()
-		if _, exist := queries["name"]; !exist {
-			response := datatype.NewAPIMessageBuilder().AddError("name field is required").Build()
-			respondJSON(w, http.StatusBadRequest, response.ToJson())
+		name := queries.Get("name")
+		if name == "" {
+			respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("name field is required and must be nonempty"))
 			return
 		}
-		name := queries.Get("name")
-		newJob = &datatype.Job{
-			Name: name,
-			User: user.GetUserName(),
-		}
+		newJob.Name = name
 	case http.MethodPost:
-		defer r.Body.Close()
-		// The query includes a full job description
-		blob, err := io.ReadAll(r.Body)
-		if err != nil {
+		if err := readJobAndClose(r.Body, newJob); err != nil {
 			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
-		} else {
-			err = yaml.Unmarshal(blob, &newJob)
-			// Make sure job owner is the same with the authenticated user
-			newJob.User = user.GetUserName()
-			if err != nil {
-				respondErrorJSON(w, http.StatusBadRequest, err)
-				return
-			}
 		}
 	}
+
+	newJob.User = user.GetUserName()
 	jobID := api.cloudScheduler.GoalManager.AddJob(newJob)
 	response := datatype.NewAPIMessageBuilder().
 		AddEntity("job_name", newJob.Name).
@@ -217,9 +209,8 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request, use
 	queries := r.URL.Query()
 
 	jobID := queries.Get("id")
-
 	if jobID == "" {
-		respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("job_id is required"))
+		respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("id is required"))
 		return
 	}
 
@@ -229,44 +220,32 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 
-	defer r.Body.Close()
-
 	// TODO: the API always assumes that the body contains job content
 	updatedJob := datatype.NewJob("", "", "")
-
-	// The query includes a full job description
-	blob, err := io.ReadAll(r.Body)
-	if err != nil {
-		respondErrorJSON(w, http.StatusBadRequest, err)
-		return
-	}
-
-	err = yaml.Unmarshal(blob, &updatedJob)
-	if err != nil {
+	if err := readJobAndClose(r.Body, updatedJob); err != nil {
 		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
 
 	updatedJob.JobID = jobID
-	if oldJob.User != user.GetUserName() {
+	updatedJob.User = user.GetUserName()
+
+	if updatedJob.User != oldJob.User {
 		logger.Info.Printf("user %q does not own the job %s", user.GetUserName(), jobID)
-		if queries.Get("override") == "true" {
-			logger.Info.Printf("user %q is attempting to override job %q owned by %s", user.GetUserName(), jobID, oldJob.User)
-			if user.Auth.IsSuperUser {
-				logger.Info.Printf("user %q is a super user. overriding permitted", user.GetUserName())
-				// keep the original user name
-				updatedJob.User = oldJob.User
-			} else {
-				respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("User %s does not have permission to override to the job", user.GetUserName()))
-				return
-			}
-		} else {
+		if queries.Get("override") != "true" {
 			respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("User %s does not have access to the job", user.GetUserName()))
 			return
 		}
-	} else {
-		updatedJob.User = user.GetUserName()
+		logger.Info.Printf("user %q is attempting to override job %q owned by %s", user.GetUserName(), jobID, oldJob.User)
+		if !user.Auth.IsSuperUser {
+			respondErrorJSON(w, http.StatusForbidden, fmt.Errorf("User %s does not have permission to override to the job", user.GetUserName()))
+			return
+		}
+		logger.Info.Printf("user %q is a super user. overriding permitted", user.GetUserName())
+		// keep the original user name
+		updatedJob.User = oldJob.User
 	}
+
 	// Remove science goal of old Job if exists
 	if oldJob.ScienceGoal != nil {
 		api.cloudScheduler.GoalManager.RemoveScienceGoal(oldJob.ScienceGoal.ID)
@@ -283,6 +262,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request, 
 		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
+
 	queries := r.URL.Query()
 	flagDryRun := false
 	if _, exist := queries["dryrun"]; exist {
@@ -341,45 +321,35 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	case http.MethodPost:
-		defer r.Body.Close()
 		// TODO: We will need to add an error hanlding when people request this without a body
 		newJob := datatype.NewJob("", "", "")
-		// The query includes a full job description
-		blob, err := io.ReadAll(r.Body)
-		if err != nil {
+		if err := readJobAndClose(r.Body, newJob); err != nil {
 			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
+		}
+		newJob.User = user.GetUserName()
+		sg, errorList := api.cloudScheduler.ValidateJobAndCreateScienceGoal(newJob, user)
+		if len(errorList) > 0 {
+			response := datatype.NewAPIMessageBuilder().
+				AddEntity("job_name", newJob.Name).
+				AddEntity("message", "validation failed. Please revise the job and try again.").
+				AddError(fmt.Sprintf("%v", errorList)).Build()
+			respondJSON(w, http.StatusBadRequest, response.ToJson())
+			return
 		} else {
-			err = yaml.Unmarshal(blob, &newJob)
-			if err != nil {
-				response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-				respondJSON(w, http.StatusBadRequest, response.ToJson())
-				return
-			}
-			newJob.User = user.GetUserName()
-			sg, errorList := api.cloudScheduler.ValidateJobAndCreateScienceGoal(newJob, user)
-			if len(errorList) > 0 {
-				response := datatype.NewAPIMessageBuilder().
-					AddEntity("job_name", newJob.Name).
-					AddEntity("message", "validation failed. Please revise the job and try again.").
-					AddError(fmt.Sprintf("%v", errorList)).Build()
-				respondJSON(w, http.StatusBadRequest, response.ToJson())
-				return
+			newJob.ScienceGoal = sg
+			response := datatype.NewAPIMessageBuilder().AddEntity("job_name", newJob.Name)
+			if flagDryRun {
+				response = response.AddEntity("dryrun", true)
 			} else {
-				newJob.ScienceGoal = sg
-				response := datatype.NewAPIMessageBuilder().AddEntity("job_name", newJob.Name)
-				if flagDryRun {
-					response = response.AddEntity("dryrun", true)
-				} else {
-					jobID := api.cloudScheduler.GoalManager.AddJob(newJob)
-					newJob.UpdateJobID(jobID)
-					api.cloudScheduler.GoalManager.UpdateJob(newJob, true)
-					response = response.AddEntity("job_id", jobID).
-						AddEntity("state", datatype.JobSubmitted)
-				}
-				respondJSON(w, http.StatusOK, response.Build().ToJson())
-				return
+				jobID := api.cloudScheduler.GoalManager.AddJob(newJob)
+				newJob.UpdateJobID(jobID)
+				api.cloudScheduler.GoalManager.UpdateJob(newJob, true)
+				response = response.AddEntity("job_id", jobID).
+					AddEntity("state", datatype.JobSubmitted)
 			}
+			respondJSON(w, http.StatusOK, response.Build().ToJson())
+			return
 		}
 	}
 }
@@ -396,11 +366,6 @@ func (api *APIServer) handlerJobs(w http.ResponseWriter, r *http.Request) {
 	userName := ""
 	if user != nil {
 		userName = user.GetUserName()
-	}
-
-	// TODO Do we actually need to check this method at all?
-	if r.Method != http.MethodGet {
-		return
 	}
 
 	response := datatype.NewAPIMessageBuilder()
@@ -424,9 +389,6 @@ func (api *APIServer) handlerJobStatus(w http.ResponseWriter, r *http.Request) {
 	// 	return
 	// }
 	vars := mux.Vars(r)
-	if r.Method != http.MethodGet {
-		return
-	}
 	response := datatype.NewAPIMessageBuilder()
 	job, err := api.cloudScheduler.GoalManager.GetJob(vars["id"])
 	if err != nil {
@@ -534,32 +496,6 @@ func (api *APIServer) handlerJobTemplate(w http.ResponseWriter, r *http.Request)
 		}
 		respondJSON(w, http.StatusOK, blob)
 		// respondYAML(w, http.StatusOK, job.ConvertToTemplate())
-	}
-}
-
-func (api *APIServer) handlerGoals(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-
-	} else if r.Method == http.MethodPost {
-		log.Printf("hit POST")
-
-		respondJSON(w, http.StatusOK, []byte{})
-	} else if r.Method == http.MethodPut {
-		log.Printf("hit PUT")
-		// mReader, err := r.MultipartReader()
-		// if err != nil {
-		// 	respondJSON(w, http.StatusOK, "ERROR")
-		// }
-		// yamlFile, err := ioutil.ReadAll(r.Body)
-		// if err != nil {
-		// 	fmt.Println(err)
-		// }
-		// var goal Goal
-		// _ = yaml.Unmarshal(yamlFile, &goal)
-		// log.Printf("%v", goal)
-		// RegisterGoal(goal)
-		// chanTriggerScheduler <- "api server"
-		respondJSON(w, http.StatusOK, []byte{})
 	}
 }
 
@@ -826,18 +762,6 @@ func respondErrorJSON(w http.ResponseWriter, statusCode int, err error) {
 	respondJSON(w, statusCode, resp.Build().ToJson())
 }
 
-func respondUnauthorizedJSON(w http.ResponseWriter) {
-	response := datatype.NewAPIMessageBuilder()
-	respondJSON(w, http.StatusUnauthorized, response.Build().ToJson())
-	return
-}
-
-func respondForbiddenJSON(w http.ResponseWriter) {
-	response := datatype.NewAPIMessageBuilder()
-	respondJSON(w, http.StatusForbidden, response.Build().ToJson())
-	return
-}
-
 func respondYAML(w http.ResponseWriter, statusCode int, data interface{}) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/yaml")
@@ -878,8 +802,4 @@ func httpSensitiveJsonMarshal(o interface{}) ([]byte, error) {
 
 func httpSensitiveYamlMarshal(o interface{}) ([]byte, error) {
 	return yaml.Marshal(o)
-	// bf := bytes.NewBuffer([]byte{})
-	// encoder := yaml.NewEncoder(bf)
-	// err := encoder.Encode(o)
-	// return bf.Bytes(), err
 }
