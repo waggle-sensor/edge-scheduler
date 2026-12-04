@@ -416,26 +416,29 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) 
 // handlerJobs handles getting jobs requests. It returns the full list of current jobs
 // if user token is not provided. If provided, it returns only the list owned by the token owner.
 func (api *APIServer) handlerJobs(w http.ResponseWriter, r *http.Request) {
+	user, err := api.getUser(r)
+	if err != nil {
+		respondErrorJSON(w, http.StatusBadRequest, err)
+		return
+	}
+
 	userName := ""
-	if hasToken(r) {
-		user, err := api.getUser(r)
-		if err != nil {
-			response := datatype.NewAPIMessageBuilder()
-			response.AddError(err.Error())
-			respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
-			return
-		}
+	if user != nil {
 		userName = user.GetUserName()
 	}
-	if r.Method == http.MethodGet {
-		response := datatype.NewAPIMessageBuilder()
-		var jobs []*datatype.Job
-		jobs = api.cloudScheduler.GoalManager.GetJobs(userName)
-		for _, job := range jobs {
-			response.AddEntity(job.JobID, job)
-		}
-		respondJSON(w, http.StatusOK, response.Build().ToJson())
+
+	// TODO Do we actually need to check this method at all?
+	if r.Method != http.MethodGet {
+		return
 	}
+
+	response := datatype.NewAPIMessageBuilder()
+	var jobs []*datatype.Job
+	jobs = api.cloudScheduler.GoalManager.GetJobs(userName)
+	for _, job := range jobs {
+		response.AddEntity(job.JobID, job)
+	}
+	respondJSON(w, http.StatusOK, response.Build().ToJson())
 }
 
 // handlerJobStatus returns details of jobs.
@@ -893,14 +896,6 @@ func respondYAML(w http.ResponseWriter, statusCode int, data interface{}) {
 	s, err := yaml.Marshal(data)
 	if err == nil {
 		w.Write(s)
-	}
-}
-
-func hasToken(r *http.Request) bool {
-	if auth := r.Header.Get("Authorization"); auth == "" {
-		return false
-	} else {
-		return true
 	}
 }
 
