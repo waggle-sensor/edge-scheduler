@@ -54,6 +54,29 @@ type APIServer struct {
 	authenticator          Authenticator
 }
 
+// handlerWithUser represent handlers which require a user
+type handlerWithUser func(w http.ResponseWriter, r *http.Request, user *User)
+
+// requireApprovedUser middleware enforces having an approved user for a handler
+func (api *APIServer) requireApprovedUser(next handlerWithUser) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, err := api.getUser(r)
+		if err != nil {
+			respondErrorJSON(w, http.StatusBadRequest, err)
+			return
+		}
+		if user == nil {
+			respondUnauthorizedJSON(w)
+			return
+		}
+		if !user.Approved() {
+			respondForbiddenJSON(w)
+			return
+		}
+		next(w, r, user)
+	}
+}
+
 func (api *APIServer) subscribe(nodeName string, c chan datatype.Event) {
 	nodeName = strings.ToLower(nodeName)
 	api.subscriberMutex.Lock()
@@ -99,12 +122,12 @@ func (api *APIServer) ConfigureAPIs(prometheusGatherer *prometheus.Registry) {
 		fmt.Fprintln(w)
 	})
 	api_route := r.PathPrefix(API_V1_VERSION).Subrouter()
-	api_route.Handle(API_PATH_JOB_CREATE, http.HandlerFunc(api.handlerCreateJob)).Methods(http.MethodGet, http.MethodPost)
-	api_route.Handle(API_PATH_JOB_EDIT, http.HandlerFunc(api.handlerEditJob)).Methods(http.MethodPost)
-	api_route.Handle(API_PATH_JOB_SUBMIT, http.HandlerFunc(api.handlerSubmitJobs)).Methods(http.MethodGet, http.MethodPost)
+	api_route.Handle(API_PATH_JOB_CREATE, api.requireApprovedUser(api.handlerCreateJob)).Methods(http.MethodGet, http.MethodPost)
+	api_route.Handle(API_PATH_JOB_EDIT, api.requireApprovedUser(api.handlerEditJob)).Methods(http.MethodPost)
+	api_route.Handle(API_PATH_JOB_SUBMIT, api.requireApprovedUser(api.handlerSubmitJobs)).Methods(http.MethodGet, http.MethodPost)
 	api_route.Handle(API_PATH_JOB_LIST, http.HandlerFunc(api.handlerJobs)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_STATUS_REGEX, "{id}"), http.HandlerFunc(api.handlerJobStatus)).Methods(http.MethodGet)
-	api_route.Handle(fmt.Sprintf(API_PATH_JOB_REMOVE_REGEX, "{id}"), http.HandlerFunc(api.handlerJobRemove)).Methods(http.MethodGet)
+	api_route.Handle(fmt.Sprintf(API_PATH_JOB_REMOVE_REGEX, "{id}"), api.requireApprovedUser(api.handlerJobRemove)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_TEMPLATE_REGEX, "{id}"), http.HandlerFunc(api.handlerJobTemplate)).Methods(http.MethodGet)
 	// api_route.Handle("/goals", http.HandlerFunc(api.handlerGoals)).Methods(http.MethodGet, http.MethodPost, http.MethodPut)
 	api_route.Handle(fmt.Sprintf(API_PATH_GOALS_NODE_REGEX, "{nodeName}"), http.HandlerFunc(api.handlerGoalForNode)).Methods(http.MethodGet)
@@ -149,21 +172,7 @@ func (api *APIServer) Run() {
 	logger.Info.Fatalln(http.ListenAndServe(APIAddressPort, handlers.LoggingHandler(os.Stdout, cors)))
 }
 
-func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request) {
-	user, err := api.getUser(r)
-	if err != nil {
-		respondErrorJSON(w, http.StatusBadRequest, err)
-		return
-	}
-	if user == nil {
-		respondUnauthorizedJSON(w)
-		return
-	}
-	if !user.Approved() {
-		respondForbiddenJSON(w)
-		return
-	}
-
+func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request, user *User) {
 	var newJob *datatype.Job
 	switch r.Method {
 	case http.MethodGet:
@@ -204,21 +213,7 @@ func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, response.ToJson())
 }
 
-func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request) {
-	user, err := api.getUser(r)
-	if err != nil {
-		respondErrorJSON(w, http.StatusBadRequest, err)
-		return
-	}
-	if user == nil {
-		respondUnauthorizedJSON(w)
-		return
-	}
-	if !user.Approved() {
-		respondForbiddenJSON(w)
-		return
-	}
-
+func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request, user *User) {
 	queries := r.URL.Query()
 
 	jobID := queries.Get("id")
@@ -282,24 +277,9 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, response.Build().ToJson())
 }
 
-func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) {
-	user, err := api.getUser(r)
-	if err != nil {
-		respondErrorJSON(w, http.StatusBadRequest, err)
-		return
-	}
-	if user == nil {
-		respondUnauthorizedJSON(w)
-		return
-	}
-	if !user.Approved() {
-		respondForbiddenJSON(w)
-		return
-	}
-
+func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request, user *User) {
 	// Update user permission table for validating user against node access permission
-	err = api.authenticator.UpdatePermissionTableForUser(user)
-	if err != nil {
+	if err := api.authenticator.UpdatePermissionTableForUser(user); err != nil {
 		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
@@ -474,21 +454,7 @@ func (api *APIServer) handlerJobStatus(w http.ResponseWriter, r *http.Request) {
 	// respondYAML(w, http.StatusOK, job)
 }
 
-func (api *APIServer) handlerJobRemove(w http.ResponseWriter, r *http.Request) {
-	user, err := api.getUser(r)
-	if err != nil {
-		respondErrorJSON(w, http.StatusBadRequest, err)
-		return
-	}
-	if user == nil {
-		respondUnauthorizedJSON(w)
-		return
-	}
-	if !user.Approved() {
-		respondForbiddenJSON(w)
-		return
-	}
-
+func (api *APIServer) handlerJobRemove(w http.ResponseWriter, r *http.Request, user *User) {
 	response := datatype.NewAPIMessageBuilder()
 	vars := mux.Vars(r)
 	queries := r.URL.Query()
@@ -847,16 +813,11 @@ func (api *APIServer) getUser(r *http.Request) (*User, error) {
 }
 
 func respondJSON(w http.ResponseWriter, statusCode int, data []byte) {
+	// NOTE This doesn't actually serialize to JSON but instead expects that you've already done that.
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	w.Write(data)
-	// fmt.Fprintln(w, data)
-	// json.NewEncoder(w).Encode(data)
-	// s, err := json.MarshalIndent(data, "", "  ")
-	// if err == nil {
-	// 	w.Write(s)
-	// }
 }
 
 func respondErrorJSON(w http.ResponseWriter, statusCode int, err error) {
