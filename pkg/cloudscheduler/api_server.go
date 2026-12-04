@@ -124,7 +124,7 @@ func (api *APIServer) ConfigureAPIs(prometheusGatherer *prometheus.Registry) {
 	api_route.Handle(API_PATH_JOB_CREATE, api.requireApprovedUser(api.handlerCreateJob)).Methods(http.MethodGet, http.MethodPost)
 	api_route.Handle(API_PATH_JOB_EDIT, api.requireApprovedUser(api.handlerEditJob)).Methods(http.MethodPost)
 	api_route.Handle(API_PATH_JOB_SUBMIT, api.requireApprovedUser(api.handlerSubmitJobs)).Methods(http.MethodGet, http.MethodPost)
-	api_route.Handle(API_PATH_JOB_LIST, http.HandlerFunc(api.handlerJobs)).Methods(http.MethodGet)
+	api_route.Handle(API_PATH_JOB_LIST, http.HandlerFunc(api.handlerListJobs)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_STATUS_REGEX, "{id}"), http.HandlerFunc(api.handlerJobStatus)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_REMOVE_REGEX, "{id}"), api.requireApprovedUser(api.handlerJobRemove)).Methods(http.MethodGet)
 	api_route.Handle(fmt.Sprintf(API_PATH_JOB_TEMPLATE_REGEX, "{id}"), http.HandlerFunc(api.handlerJobTemplate)).Methods(http.MethodGet)
@@ -354,9 +354,9 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-// handlerJobs handles getting jobs requests. It returns the full list of current jobs
+// handlerListJobs handles getting jobs requests. It returns the full list of current jobs
 // if user token is not provided. If provided, it returns only the list owned by the token owner.
-func (api *APIServer) handlerJobs(w http.ResponseWriter, r *http.Request) {
+func (api *APIServer) handlerListJobs(w http.ResponseWriter, r *http.Request) {
 	user, err := api.getUser(r)
 	if err != nil {
 		respondErrorJSON(w, http.StatusBadRequest, err)
