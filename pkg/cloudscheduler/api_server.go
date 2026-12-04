@@ -18,7 +18,6 @@ import (
 	"github.com/waggle-sensor/edge-scheduler/pkg/datatype"
 	"github.com/waggle-sensor/edge-scheduler/pkg/logger"
 	yaml "gopkg.in/yaml.v2"
-	// "github.com/urfave/negroni"
 )
 
 const (
@@ -480,23 +479,21 @@ func (api *APIServer) handlerJobRemove(w http.ResponseWriter, r *http.Request, u
 
 func (api *APIServer) handlerJobTemplate(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
-	if r.Method == http.MethodGet {
-		response := datatype.NewAPIMessageBuilder()
-		job, err := api.cloudScheduler.GoalManager.GetJob(vars["id"])
-		if err != nil {
-			response.AddError(err.Error())
-			respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
-			return
-		}
-		blob, err := httpSensitiveYamlMarshal(job.ConvertToTemplate())
-		if err != nil {
-			response.AddError(err.Error())
-			respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
-			return
-		}
-		respondJSON(w, http.StatusOK, blob)
-		// respondYAML(w, http.StatusOK, job.ConvertToTemplate())
+	response := datatype.NewAPIMessageBuilder()
+	job, err := api.cloudScheduler.GoalManager.GetJob(vars["id"])
+	if err != nil {
+		response.AddError(err.Error())
+		respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
+		return
 	}
+	blob, err := httpSensitiveYamlMarshal(job.ConvertToTemplate())
+	if err != nil {
+		response.AddError(err.Error())
+		respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
+		return
+	}
+	respondJSON(w, http.StatusOK, blob)
+	// respondYAML(w, http.StatusOK, job.ConvertToTemplate())
 }
 
 func (api *APIServer) handlerGoalForNode(w http.ResponseWriter, r *http.Request) {
@@ -657,9 +654,7 @@ func (api *APIServer) handleDataPlugins(w http.ResponseWriter, r *http.Request) 
 			response.AddEntity("plugins", pluginImages)
 			respondJSON(w, http.StatusOK, response.Build().ToJson())
 		}
-	case http.MethodPost:
-		fallthrough
-	case http.MethodPut:
+	case http.MethodPost, http.MethodPut:
 		http.Error(w, "Not implemented", http.StatusInternalServerError)
 	default:
 		http.Error(w, fmt.Sprintf("the HTTP method %q is not supported", r.Method), http.StatusBadRequest)
