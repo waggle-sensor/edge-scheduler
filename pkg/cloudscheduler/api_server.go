@@ -183,16 +183,14 @@ func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request) {
 		// The query includes a full job description
 		blob, err := io.ReadAll(r.Body)
 		if err != nil {
-			response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-			respondJSON(w, http.StatusBadRequest, response.ToJson())
+			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
 		} else {
 			err = yaml.Unmarshal(blob, &newJob)
 			// Make sure job owner is the same with the authenticated user
 			newJob.User = user.GetUserName()
 			if err != nil {
-				response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-				respondJSON(w, http.StatusBadRequest, response.ToJson())
+				respondErrorJSON(w, http.StatusBadRequest, err)
 				return
 			}
 		}
@@ -226,33 +224,34 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request) {
 	jobID := queries.Get("id")
 
 	if jobID == "" {
-		response := datatype.NewAPIMessageBuilder().AddError("job_id is required").Build()
-		respondJSON(w, http.StatusBadRequest, response.ToJson())
+		respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("job_id is required"))
 		return
 	}
 
 	oldJob, err := api.cloudScheduler.GoalManager.GetJob(jobID)
 	if err != nil {
-		response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-		respondJSON(w, http.StatusBadRequest, response.ToJson())
+		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
+
 	defer r.Body.Close()
+
 	// TODO: the API always assumes that the body contains job content
 	updatedJob := datatype.NewJob("", "", "")
+
 	// The query includes a full job description
 	blob, err := io.ReadAll(r.Body)
 	if err != nil {
-		response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-		respondJSON(w, http.StatusBadRequest, response.ToJson())
+		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
+
 	err = yaml.Unmarshal(blob, &updatedJob)
 	if err != nil {
-		response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-		respondJSON(w, http.StatusBadRequest, response.ToJson())
+		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
+
 	updatedJob.JobID = jobID
 	if oldJob.User != user.GetUserName() {
 		logger.Info.Printf("user %q does not own the job %s", user.GetUserName(), jobID)
@@ -263,13 +262,11 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request) {
 				// keep the original user name
 				updatedJob.User = oldJob.User
 			} else {
-				response := datatype.NewAPIMessageBuilder().AddError(fmt.Sprintf("User %s does not have permission to override to the job", user.GetUserName())).Build()
-				respondJSON(w, http.StatusBadRequest, response.ToJson())
+				respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("User %s does not have permission to override to the job", user.GetUserName()))
 				return
 			}
 		} else {
-			response := datatype.NewAPIMessageBuilder().AddError(fmt.Sprintf("User %s does not have access to the job", user.GetUserName())).Build()
-			respondJSON(w, http.StatusBadRequest, response.ToJson())
+			respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("User %s does not have access to the job", user.GetUserName()))
 			return
 		}
 	} else {
@@ -283,7 +280,6 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request) {
 	api.cloudScheduler.GoalManager.UpdateJob(updatedJob, false)
 	response := datatype.NewAPIMessageBuilder().AddEntity("job_id", jobID).AddEntity("state", datatype.JobDrafted)
 	respondJSON(w, http.StatusOK, response.Build().ToJson())
-	return
 }
 
 func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) {
@@ -304,9 +300,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) 
 	// Update user permission table for validating user against node access permission
 	err = api.authenticator.UpdatePermissionTableForUser(user)
 	if err != nil {
-		response := datatype.NewAPIMessageBuilder()
-		response.AddError(err.Error())
-		respondJSON(w, http.StatusInternalServerError, response.Build().ToJson())
+		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
 	queries := r.URL.Query()
@@ -314,8 +308,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) 
 	if _, exist := queries["dryrun"]; exist {
 		f, err := strconv.ParseBool(queries.Get("dryrun"))
 		if err != nil {
-			response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-			respondJSON(w, http.StatusBadRequest, response.ToJson())
+			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
 		}
 		flagDryRun = f
@@ -326,8 +319,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) 
 		if jobID := queries.Get("id"); jobID != "" {
 			existingJob, err := api.cloudScheduler.GoalManager.GetJob(jobID)
 			if err != nil {
-				response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-				respondJSON(w, http.StatusBadRequest, response.ToJson())
+				respondErrorJSON(w, http.StatusBadRequest, err)
 				return
 			}
 			if existingJob.User != user.GetUserName() {
@@ -375,8 +367,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request) 
 		// The query includes a full job description
 		blob, err := io.ReadAll(r.Body)
 		if err != nil {
-			response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-			respondJSON(w, http.StatusBadRequest, response.ToJson())
+			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
 		} else {
 			err = yaml.Unmarshal(blob, &newJob)
@@ -453,34 +444,34 @@ func (api *APIServer) handlerJobStatus(w http.ResponseWriter, r *http.Request) {
 	// 	return
 	// }
 	vars := mux.Vars(r)
-	if r.Method == http.MethodGet {
-		response := datatype.NewAPIMessageBuilder()
-		job, err := api.cloudScheduler.GoalManager.GetJob(vars["id"])
-		if err != nil {
-			response.AddError(err.Error())
-			respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
-			return
-		}
-		// if user.Auth.IsSuperUser {
-		// 	response.AddEntity(vars["id"], job)
-		// 	respondJSON(w, http.StatusOK, response.Build().ToJson())
-		// 	return
-		// }
-		// if job.User != user.GetUserName() {
-		// 	response.AddError(fmt.Sprintf("User %s does not have permission to view the job %s", user.GetUserName(), vars["id"]))
-		// 	respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
-		// 	return
-		// }
-		// response.AddEntity(vars["id"], job)
-		blob, err := httpSensitiveJsonMarshal(job)
-		if err != nil {
-			response.AddError(err.Error())
-			respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
-			return
-		}
-		respondJSON(w, http.StatusOK, blob)
-		// respondYAML(w, http.StatusOK, job)
+	if r.Method != http.MethodGet {
+		return
 	}
+	response := datatype.NewAPIMessageBuilder()
+	job, err := api.cloudScheduler.GoalManager.GetJob(vars["id"])
+	if err != nil {
+		respondErrorJSON(w, http.StatusBadRequest, err)
+		return
+	}
+	// if user.Auth.IsSuperUser {
+	// 	response.AddEntity(vars["id"], job)
+	// 	respondJSON(w, http.StatusOK, response.Build().ToJson())
+	// 	return
+	// }
+	// if job.User != user.GetUserName() {
+	// 	response.AddError(fmt.Sprintf("User %s does not have permission to view the job %s", user.GetUserName(), vars["id"]))
+	// 	respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
+	// 	return
+	// }
+	// response.AddEntity(vars["id"], job)
+	blob, err := httpSensitiveJsonMarshal(job)
+	if err != nil {
+		response.AddError(err.Error())
+		respondJSON(w, http.StatusBadRequest, response.Build().ToJson())
+		return
+	}
+	respondJSON(w, http.StatusOK, blob)
+	// respondYAML(w, http.StatusOK, job)
 }
 
 func (api *APIServer) handlerJobRemove(w http.ResponseWriter, r *http.Request) {
@@ -615,8 +606,7 @@ func (api *APIServer) handlerGoalForNode(w http.ResponseWriter, r *http.Request)
 	}
 	blob, err := httpSensitiveJsonMarshal(goals)
 	if err != nil {
-		response := datatype.NewAPIMessageBuilder().AddError(err.Error()).Build()
-		respondJSON(w, http.StatusOK, response.ToJson())
+		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, blob)
