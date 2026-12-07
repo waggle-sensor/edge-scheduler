@@ -119,18 +119,18 @@ func (api *APIServer) ConfigureAPIs(prometheusGatherer *prometheus.Registry) {
 		respondJSON(w, http.StatusOK, response.ToJson())
 		fmt.Fprintln(w)
 	})
-	api_route := r.PathPrefix(API_V1_VERSION).Subrouter()
-	api_route.Handle(API_PATH_JOB_CREATE, api.requireApprovedUser(api.handlerCreateJob)).Methods(http.MethodGet, http.MethodPost)
-	api_route.Handle(API_PATH_JOB_EDIT, api.requireApprovedUser(api.handlerEditJob)).Methods(http.MethodPost)
-	api_route.Handle(API_PATH_JOB_SUBMIT, api.requireApprovedUser(api.handlerSubmitJobs)).Methods(http.MethodGet, http.MethodPost)
-	api_route.Handle(API_PATH_JOB_LIST, http.HandlerFunc(api.handlerListJobs)).Methods(http.MethodGet)
-	api_route.Handle(fmt.Sprintf(API_PATH_JOB_STATUS_REGEX, "{id}"), http.HandlerFunc(api.handlerJobStatus)).Methods(http.MethodGet)
-	api_route.Handle(fmt.Sprintf(API_PATH_JOB_REMOVE_REGEX, "{id}"), api.requireApprovedUser(api.handlerJobRemove)).Methods(http.MethodGet)
-	api_route.Handle(fmt.Sprintf(API_PATH_JOB_TEMPLATE_REGEX, "{id}"), http.HandlerFunc(api.handlerJobTemplate)).Methods(http.MethodGet)
-	api_route.Handle(fmt.Sprintf(API_PATH_GOALS_NODE_REGEX, "{nodeName}"), http.HandlerFunc(api.handlerGoalForNode)).Methods(http.MethodGet)
+	apiRoute := r.PathPrefix(API_V1_VERSION).Subrouter()
+	apiRoute.Handle(API_PATH_JOB_CREATE, api.requireApprovedUser(api.handlerCreateJob)).Methods(http.MethodGet, http.MethodPost)
+	apiRoute.Handle(API_PATH_JOB_EDIT, api.requireApprovedUser(api.handlerEditJob)).Methods(http.MethodPost)
+	apiRoute.Handle(API_PATH_JOB_SUBMIT, api.requireApprovedUser(api.handlerSubmitJobs)).Methods(http.MethodGet, http.MethodPost)
+	apiRoute.Handle(API_PATH_JOB_LIST, http.HandlerFunc(api.handlerListJobs)).Methods(http.MethodGet)
+	apiRoute.Handle(fmt.Sprintf(API_PATH_JOB_STATUS_REGEX, "{id}"), http.HandlerFunc(api.handlerJobStatus)).Methods(http.MethodGet)
+	apiRoute.Handle(fmt.Sprintf(API_PATH_JOB_REMOVE_REGEX, "{id}"), api.requireApprovedUser(api.handlerJobRemove)).Methods(http.MethodGet)
+	apiRoute.Handle(fmt.Sprintf(API_PATH_JOB_TEMPLATE_REGEX, "{id}"), http.HandlerFunc(api.handlerJobTemplate)).Methods(http.MethodGet)
+	apiRoute.Handle(fmt.Sprintf(API_PATH_GOALS_NODE_REGEX, "{nodeName}"), http.HandlerFunc(api.handlerGoalForNode)).Methods(http.MethodGet)
 	if api.enablePushNotification {
 		logger.Info.Printf("Enabling push notification. Nodes can connect to /goals/{nodeName}/stream to get notification from the cloud scheduler.")
-		api_route.Handle(fmt.Sprintf(API_PATH_GOALS_NODE_STREAM_REGEX, "{nodeName}"), http.HandlerFunc(api.handlerGoalStreamForNode)).Methods(http.MethodGet)
+		apiRoute.Handle(fmt.Sprintf(API_PATH_GOALS_NODE_STREAM_REGEX, "{nodeName}"), http.HandlerFunc(api.handlerGoalStreamForNode)).Methods(http.MethodGet)
 	}
 	api.managementRouter = mux.NewRouter()
 	mr := api.managementRouter
@@ -169,8 +169,7 @@ func (api *APIServer) Run() {
 	logger.Info.Fatalln(http.ListenAndServe(APIAddressPort, handlers.LoggingHandler(os.Stdout, cors)))
 }
 
-func readJobAndClose(r io.ReadCloser, job *datatype.Job) error {
-	defer r.Close()
+func readJobYAML(r io.Reader, job *datatype.Job) error {
 	return yaml.NewDecoder(r).Decode(job)
 }
 
@@ -188,7 +187,7 @@ func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request, u
 		}
 		newJob.Name = name
 	case http.MethodPost:
-		if err := readJobAndClose(r.Body, newJob); err != nil {
+		if err := readJobYAML(r.Body, newJob); err != nil {
 			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
 		}
@@ -206,7 +205,6 @@ func (api *APIServer) handlerCreateJob(w http.ResponseWriter, r *http.Request, u
 
 func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request, user *User) {
 	queries := r.URL.Query()
-
 	jobID := queries.Get("id")
 	if jobID == "" {
 		respondErrorJSON(w, http.StatusBadRequest, fmt.Errorf("id is required"))
@@ -221,7 +219,7 @@ func (api *APIServer) handlerEditJob(w http.ResponseWriter, r *http.Request, use
 
 	// TODO: the API always assumes that the body contains job content
 	updatedJob := datatype.NewJob("", "", "")
-	if err := readJobAndClose(r.Body, updatedJob); err != nil {
+	if err := readJobYAML(r.Body, updatedJob); err != nil {
 		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
@@ -322,7 +320,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request, 
 	case http.MethodPost:
 		// TODO: We will need to add an error hanlding when people request this without a body
 		newJob := datatype.NewJob("", "", "")
-		if err := readJobAndClose(r.Body, newJob); err != nil {
+		if err := readJobYAML(r.Body, newJob); err != nil {
 			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
 		}
