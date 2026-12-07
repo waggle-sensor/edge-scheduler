@@ -55,22 +55,44 @@ type APIServer struct {
 // handlerWithUser represent handlers which require a user
 type handlerWithUser func(w http.ResponseWriter, r *http.Request, user *User)
 
+// clientAddr returns the originating client address. We run behind ingress-nginx,
+// which sets X-Real-IP to the real client address, so prefer that when present.
+// NOTE: this header is client-controlled if the server is reached without the proxy,
+// so only use it for logging, never for access decisions.
+func clientAddr(r *http.Request) string {
+	if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
+		return ip
+	}
+	return r.RemoteAddr
+}
+
+// logAuth logs an auth-related event for a request, prefixed with the method, path and client address.
+func logAuth(r *http.Request, format string, args ...any) {
+	prefix := fmt.Sprintf("auth: %s %s from %s: ", r.Method, r.URL.Path, clientAddr(r))
+	// calldepth 2 so the logged file:line points at the caller rather than this helper
+	logger.Info.Output(2, prefix+fmt.Sprintf(format, args...))
+}
+
 // requireApprovedUser middleware enforces having an approved user for a handler
 func (api *APIServer) requireApprovedUser(next handlerWithUser) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, err := api.getUser(r)
 		if err != nil {
+			logAuth(r, "authentication failed: %s", err)
 			respondErrorJSON(w, http.StatusBadRequest, err)
 			return
 		}
 		if user == nil {
+			logAuth(r, "rejected request with no credentials")
 			respondErrorJSON(w, http.StatusUnauthorized, fmt.Errorf("no matching user found"))
 			return
 		}
 		if !user.Approved() {
+			logAuth(r, "rejected unapproved user %q", user.GetUserName())
 			respondErrorJSON(w, http.StatusForbidden, fmt.Errorf("user is not approved - contact an administrator."))
 			return
 		}
+		logAuth(r, "user %q", user.GetUserName())
 		next(w, r, user)
 	}
 }
@@ -356,6 +378,7 @@ func (api *APIServer) handlerSubmitJobs(w http.ResponseWriter, r *http.Request, 
 func (api *APIServer) handlerListJobs(w http.ResponseWriter, r *http.Request) {
 	user, err := api.getUser(r)
 	if err != nil {
+		logAuth(r, "authentication failed: %s", err)
 		respondErrorJSON(w, http.StatusBadRequest, err)
 		return
 	}
@@ -363,6 +386,7 @@ func (api *APIServer) handlerListJobs(w http.ResponseWriter, r *http.Request) {
 	userName := ""
 	if user != nil {
 		userName = user.GetUserName()
+		logAuth(r, "user %q", userName)
 	}
 
 	response := datatype.NewAPIMessageBuilder()
